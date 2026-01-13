@@ -1,0 +1,16 @@
+# AI File Sorter - Dependencies
+# Core UI
+PyQt6>=6.5.0
+
+# Local LLM
+llama-cpp-python>=0.2.0
+
+# Remote LLM APIs (optional)
+openai>=1.0.0
+google-generativeai>=0.3.0
+
+# Image processing
+Pillow>=10.0.0
+
+# Utilities
+watchdog>=3.0.0
