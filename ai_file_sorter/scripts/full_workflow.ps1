@@ -1,5 +1,5 @@
 # ========================================================================
-# AI File Sorter - Full Workflow Orchestrator v3
+# AI File Sorter - Full Workflow Orchestrator v4
 # ORGANIZA TODOS OS ARQUIVOS (RECURSIVO)
 # ========================================================================
 
@@ -7,9 +7,10 @@ $ErrorActionPreference = "Continue"
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
 
 # -------------------------------------------------------------------------
-# Configuration
+# Load Windows Forms for dialogs
 # -------------------------------------------------------------------------
-$DefaultDestination = "\\Rio01p-nasuni01\Cargas_RM\NewFolder\Teste-NASUNI"
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
 
 # -------------------------------------------------------------------------
 # Banner
@@ -17,9 +18,37 @@ $DefaultDestination = "\\Rio01p-nasuni01\Cargas_RM\NewFolder\Teste-NASUNI"
 Clear-Host
 Write-Host ""
 Write-Host "================================================================" -ForegroundColor Magenta
-Write-Host "         AI FILE SORTER - WORKFLOW AUTOMATIZADO v3           " -ForegroundColor White
+Write-Host "         AI FILE SORTER - WORKFLOW AUTOMATIZADO v4           " -ForegroundColor White
 Write-Host "           (ORGANIZA TODOS OS ARQUIVOS)                      " -ForegroundColor Yellow
 Write-Host "================================================================" -ForegroundColor Magenta
+Write-Host ""
+
+# -------------------------------------------------------------------------
+# ETAPA 0: SELECIONAR PASTA DE DESTINO
+# -------------------------------------------------------------------------
+Write-Host "========================================" -ForegroundColor Cyan
+Write-Host " CONFIGURACAO INICIAL" -ForegroundColor White  
+Write-Host "========================================" -ForegroundColor Cyan
+Write-Host ""
+Write-Host "Selecione a pasta de DESTINO para os arquivos..." -ForegroundColor Yellow
+Write-Host ""
+
+# Create and show folder browser dialog
+$folderBrowser = New-Object System.Windows.Forms.FolderBrowserDialog
+$folderBrowser.Description = "Selecione a pasta de DESTINO onde os arquivos serao salvos e organizados"
+$folderBrowser.RootFolder = [System.Environment+SpecialFolder]::Desktop
+$folderBrowser.ShowNewFolderButton = $true
+
+$dialogResult = $folderBrowser.ShowDialog()
+
+if ($dialogResult -ne [System.Windows.Forms.DialogResult]::OK) {
+    Write-Host "[CANCELADO] Nenhuma pasta selecionada." -ForegroundColor Red
+    Read-Host "Pressione Enter para sair"
+    exit
+}
+
+$DestinationPath = $folderBrowser.SelectedPath
+Write-Host "[OK] Pasta de destino: $DestinationPath" -ForegroundColor Green
 Write-Host ""
 
 # -------------------------------------------------------------------------
@@ -33,7 +62,8 @@ Write-Host ""
 $DownloaderScript = Join-Path $ScriptDir "sharepoint_downloader.ps1"
 
 if (Test-Path $DownloaderScript) {
-    & $DownloaderScript
+    # Pass the destination path to the downloader
+    & $DownloaderScript -DestinationPath $DestinationPath
     Write-Host ""
     Write-Host "[OK] Download finalizado!" -ForegroundColor Green
 }
@@ -51,23 +81,18 @@ Write-Host "Detectando pasta baixada..." -ForegroundColor Yellow
 
 $TargetFolder = [string]::Empty
 
-$apoPath = Join-Path $DefaultDestination "APO-Deliver"
+# Check for APO-Deliver in the user-selected destination
+$apoPath = Join-Path $DestinationPath "APO-Deliver"
 if (Test-Path -LiteralPath $apoPath) {
     $TargetFolder = $apoPath
     Write-Host "[OK] Encontrado: $TargetFolder" -ForegroundColor Green
 }
-elseif (Test-Path -LiteralPath $DefaultDestination) {
-    $TargetFolder = $DefaultDestination
+elseif (Test-Path -LiteralPath $DestinationPath) {
+    $TargetFolder = $DestinationPath
     Write-Host "[OK] Usando destino: $TargetFolder" -ForegroundColor Green
 }
 else {
-    Write-Host "Digite o caminho da pasta baixada:" -ForegroundColor White
-    $userInput = Read-Host "Caminho"
-    $TargetFolder = $userInput.Trim()
-}
-
-if ([string]::IsNullOrWhiteSpace($TargetFolder) -or -not (Test-Path -LiteralPath $TargetFolder)) {
-    Write-Host "[ERRO] Pasta invalida!" -ForegroundColor Red
+    Write-Host "[ERRO] Pasta de destino nao encontrada!" -ForegroundColor Red
     Read-Host "Pressione Enter para sair"
     exit
 }
