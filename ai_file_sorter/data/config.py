@@ -45,6 +45,26 @@ class Config:
     recent_folders: list = field(default_factory=list)
     window_geometry: dict = field(default_factory=dict)
     
+    # Category Mapping
+    category_mapping: dict = field(default_factory=lambda: {
+        # Imagens
+        ".jpg": "JPG", ".jpeg": "JPG", ".png": "JPG", ".gif": "JPG", ".bmp": "JPG", ".tiff": "JPG", ".tif": "JPG", ".ico": "JPG", ".svg": "JPG", ".webp": "JPG", ".heic": "JPG", ".raw": "JPG",
+        # Documentos
+        ".doc": "DOC", ".docx": "DOC", ".odt": "DOC", ".rtf": "DOC", ".txt": "TXT", ".pdf": "PDF", ".epub": "DOC", ".mobi": "DOC",
+        # Planilhas
+        ".xls": "XLSX", ".xlsx": "XLSX", ".csv": "XLSX", ".ods": "XLSX",
+        # Apresentacoes
+        ".ppt": "PPT", ".pptx": "PPT", ".odp": "PPT",
+        # Compactados
+        ".zip": "ZIP", ".rar": "ZIP", ".7z": "ZIP", ".tar": "ZIP", ".gz": "ZIP",
+        # CAD / 3D
+        ".dwg": "DWG", ".dxf": "DWG", ".rvt": "RVT", ".rfa": "RVT", ".ifc": "RVT", ".skp": "DWG", ".nwd": "NWD", ".nwf": "NWD", ".nwc": "NWD",
+        # Video
+        ".mp4": "MP4", ".mov": "MP4", ".avi": "MP4", ".mkv": "MP4", ".wmv": "MP4", ".flv": "MP4",
+        # Audio
+        ".mp3": "MP3", ".wav": "MP3", ".flac": "MP3", ".aac": "MP3", ".ogg": "MP3", ".wma": "MP3"
+    })
+    
     # Database
     db_path: str = ""
     

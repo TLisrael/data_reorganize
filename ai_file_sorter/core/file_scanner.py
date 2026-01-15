@@ -58,7 +58,7 @@ class FileScanner:
     # Default extensions to ignore
     IGNORE_EXTENSIONS = {
         '.tmp', '.temp', '.swp', '.swo',
-        '.lock', '.log'
+        '.lock',
     }
     
     def __init__(self, 

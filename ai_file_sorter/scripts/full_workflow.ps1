@@ -1,7 +1,13 @@
 # ========================================================================
-# AI File Sorter - Full Workflow Orchestrator v4
+# AI File Sorter - Full Workflow Orchestrator v5
 # ORGANIZA TODOS OS ARQUIVOS (RECURSIVO)
+# COM SUPORTE A LONG PATH (> 260 caracteres)
 # ========================================================================
+# ========================================================================
+
+param(
+    [string]$ConfigPath
+)
 
 $ErrorActionPreference = "Continue"
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
@@ -11,6 +17,88 @@ $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
 # -------------------------------------------------------------------------
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
+
+# -------------------------------------------------------------------------
+# FUNCOES HELPER PARA LONG PATH
+# -------------------------------------------------------------------------
+
+# Verifica se robocopy existe
+$script:RobocopyAvailable = $null
+function Test-RobocopyAvailable {
+    if ($null -eq $script:RobocopyAvailable) {
+        $script:RobocopyAvailable = (Get-Command "robocopy.exe" -ErrorAction SilentlyContinue) -ne $null
+    }
+    return $script:RobocopyAvailable
+}
+
+# Move arquivo com suporte a Long Path
+function Move-ItemSafe {
+    param(
+        [string]$Source,
+        [string]$Destination,
+        [switch]$Force
+    )
+    
+    $sourceLen = $Source.Length
+    $destLen = $Destination.Length
+    
+    # Se ambos os caminhos sao curtos, usar Move-Item normal
+    if ($sourceLen -le 250 -and $destLen -le 250) {
+        Move-Item -LiteralPath $Source -Destination $Destination -Force:$Force -ErrorAction Stop
+        return @{ Success = $true; Method = "Normal" }
+    }
+    
+    # Tentar com Move-Item usando -LiteralPath (PowerShell 5.1+ pode lidar)
+    try {
+        Move-Item -LiteralPath $Source -Destination $Destination -Force:$Force -ErrorAction Stop
+        return @{ Success = $true; Method = "LiteralPath" }
+    }
+    catch {
+        # Fallback: usar robocopy para mover (se disponivel)
+        if (Test-RobocopyAvailable) {
+            try {
+                $sourceDir = Split-Path $Source -Parent
+                $sourceFile = Split-Path $Source -Leaf
+                $destDir = Split-Path $Destination -Parent
+                $destFile = Split-Path $Destination -Leaf
+                
+                # Garantir que pasta destino existe
+                if (-not (Test-Path -LiteralPath $destDir)) {
+                    New-Item -ItemType Directory -Path $destDir -Force | Out-Null
+                }
+                
+                # Usar robocopy para mover (suporta long paths)
+                $robocopyResult = & robocopy.exe $sourceDir $destDir $sourceFile /MOV /R:1 /W:1 /NFL /NDL /NJH /NJS 2>&1
+                $exitCode = $LASTEXITCODE
+                
+                # Robocopy exit codes: 0-7 = success
+                if ($exitCode -le 7) {
+                    # Se nome diferente, renomear
+                    if ($sourceFile -ne $destFile) {
+                        $tempPath = Join-Path $destDir $sourceFile
+                        if (Test-Path -LiteralPath $tempPath) {
+                            Rename-Item -LiteralPath $tempPath -NewName $destFile -Force
+                        }
+                    }
+                    return @{ Success = $true; Method = "Robocopy" }
+                }
+                return @{ Success = $false; Method = "Robocopy"; Error = "Exit code: $exitCode" }
+            }
+            catch {
+                return @{ Success = $false; Method = "Robocopy"; Error = $_.Exception.Message }
+            }
+        }
+        else {
+            return @{ Success = $false; Method = "None"; Error = "Move-Item falhou e robocopy nao disponivel" }
+        }
+    }
+}
+
+# Verifica se caminho eh longo
+function Test-LongPath {
+    param([string]$Path)
+    return $Path.Length -gt 260
+}
 
 # -------------------------------------------------------------------------
 # Banner
@@ -137,27 +225,95 @@ Write-Host " ETAPA 3: ORGANIZACAO AUTOMATICA" -ForegroundColor White
 Write-Host "========================================" -ForegroundColor Cyan
 Write-Host ""
 
-# Mapeamento de extensoes
-$catMap = @{
-    '.doc' = 'Documentos'; '.docx' = 'Documentos'; '.odt' = 'Documentos'; '.txt' = 'Documentos'; '.rtf' = 'Documentos'
-    '.pdf' = 'PDFs'
-    '.xls' = 'Planilhas'; '.xlsx' = 'Planilhas'; '.csv' = 'Planilhas'; '.ods' = 'Planilhas'
-    '.ppt' = 'Apresentacoes'; '.pptx' = 'Apresentacoes'; '.odp' = 'Apresentacoes'
-    '.jpg' = 'Imagens'; '.jpeg' = 'Imagens'; '.png' = 'Imagens'; '.gif' = 'Imagens'; '.bmp' = 'Imagens'; '.tiff' = 'Imagens'; '.webp' = 'Imagens'; '.svg' = 'Imagens'
-    '.dwg' = 'CAD'; '.dxf' = 'CAD'; '.dgn' = 'CAD'
-    '.rvt' = 'BIM'; '.rfa' = 'BIM'; '.ifc' = 'BIM'
-    '.nwd' = 'Navisworks'; '.nwc' = 'Navisworks'; '.nwf' = 'Navisworks'
-    '.mp4' = 'Videos'; '.avi' = 'Videos'; '.mkv' = 'Videos'; '.mov' = 'Videos'; '.wmv' = 'Videos'
-    '.zip' = 'Compactados'; '.rar' = 'Compactados'; '.7z' = 'Compactados'; '.tar' = 'Compactados'; '.gz' = 'Compactados'
-    '.py' = 'Codigo'; '.js' = 'Codigo'; '.html' = 'Codigo'; '.css' = 'Codigo'; '.ps1' = 'Codigo'; '.bat' = 'Codigo'
-    '.json' = 'Dados'; '.xml' = 'Dados'; '.yaml' = 'Dados'; '.yml' = 'Dados'; '.ini' = 'Dados'
+# Mapeamento de extensoes -> pasta (baseado na extensao em maiusculas)
+$catMap = @{}
+$configLoaded = $false
+
+# Tentar carregar do ConfigPath se fornecido
+if (-not [string]::IsNullOrEmpty($ConfigPath) -and (Test-Path $ConfigPath)) {
+    try {
+        Write-Host "Carregando configuracoes de: $ConfigPath" -ForegroundColor Cyan
+        # Força UTF8 para evitar problemas de enconding em caracteres acentuados
+        $jsonContent = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8
+        $configData = $jsonContent | ConvertFrom-Json
+        
+        if ($configData.category_mapping) {
+            $mapping = $configData.category_mapping
+            # Iterar sobre propriedades do PSObject
+            foreach ($key in $mapping.PSObject.Properties.Name) {
+                $catMap[$key] = $mapping.$key
+            }
+            $configLoaded = $true
+            Write-Host "  [OK] Mapeamento de categorias carregado do arquivo JSON." -ForegroundColor Green
+            Write-Host "       Total de extensoes mapeadas: $($catMap.Count)" -ForegroundColor Gray
+        }
+    }
+    catch {
+        Write-Host "  [AVISO] Falha ao ler config JSON: $_" -ForegroundColor Yellow
+        Write-Host "          Usando mapeamento padrao." -ForegroundColor DarkGray
+    }
+}
+
+# Fallback se nao carregou
+if (-not $configLoaded) {
+    Write-Host "Usando mapeamento padrao (Hardcoded)..." -ForegroundColor DarkGray
+    $catMap = @{
+        # Imagens
+        '.jpg' = 'JPG'; '.jpeg' = 'JPG'; '.png' = 'JPG'; '.gif' = 'JPG'; '.bmp' = 'JPG'; '.tiff' = 'JPG'; '.webp' = 'JPG'; '.svg' = 'JPG'
+        # Documentos Word
+        '.doc' = 'DOC'; '.docx' = 'DOC'; '.odt' = 'DOC'; '.rtf' = 'DOC'
+        # CAD
+        '.dwg' = 'DWG'; '.dxf' = 'DWG'; '.dgn' = 'DWG'
+        # PDFs
+        '.pdf' = 'PDF'
+        # Navisworks
+        '.nwd' = 'NWD'; '.nwc' = 'NWD'; '.nwf' = 'NWD'
+        # Planilhas Excel
+        '.xlsx' = 'XLSX'; '.xls' = 'XLSX'; '.xlsm' = 'XLSX'; '.csv' = 'XLSX'; '.ods' = 'XLSX'
+        # Apresentacoes
+        '.ppt' = 'PPT'; '.pptx' = 'PPT'; '.odp' = 'PPT'
+        # BIM/Revit
+        '.rvt' = 'RVT'; '.rfa' = 'RVT'; '.ifc' = 'RVT'
+        # Videos
+        '.mp4' = 'MP4'; '.avi' = 'MP4'; '.mkv' = 'MP4'; '.mov' = 'MP4'; '.wmv' = 'MP4'
+        # Compactados
+        '.zip' = 'ZIP'; '.rar' = 'ZIP'; '.7z' = 'ZIP'; '.tar' = 'ZIP'; '.gz' = 'ZIP'
+        # Texto
+        '.txt' = 'TXT'
+    }
 }
 
 Write-Host "Arquivos para organizar: $($allFiles.Count)" -ForegroundColor White
 Write-Host ""
 
+# -------------------------------------------------------------------------
+# SISTEMA DE LOG (com timestamp para nao sobrescrever)
+# -------------------------------------------------------------------------
+$timestamp = Get-Date -Format "yyyyMMdd_HHmmss"
+$logFileName = "Log_Organizacao_$timestamp.txt"
+$logPath = Join-Path $TargetFolder $logFileName
+$logLines = @()
+$logLines += "================================================================"
+$logLines += " LOG DE ORGANIZACAO - $(Get-Date -Format 'dd/MM/yyyy HH:mm:ss')"
+$logLines += " Pasta: $TargetFolder"
+$logLines += "================================================================"
+$logLines += ""
+
+# -------------------------------------------------------------------------
+# PASTA PARA ARQUIVOS DUPLICADOS
+# -------------------------------------------------------------------------
+$duplicadosFolder = Join-Path $TargetFolder "_Duplicados"
+
+# -------------------------------------------------------------------------
+# ORGANIZACAO (todos os arquivos)
+# -------------------------------------------------------------------------
+Write-Host "Organizando $($allFiles.Count) arquivos..." -ForegroundColor White
+Write-Host ""
+
 $moved = 0
 $skipped = 0
+$movedToDuplicados = 0
+$movedToLongPath = 0
 $errors = 0
 $counter = 0
 
@@ -175,44 +331,225 @@ foreach ($file in $allFiles) {
         New-Item -ItemType Directory -Path $catFolder -Force | Out-Null
     }
     
-    # Destino - adicionar numero se arquivo ja existe
+    # Verificar destino
     $baseName = [System.IO.Path]::GetFileNameWithoutExtension($file.Name)
     $extension = $file.Extension
     $destFile = Join-Path $catFolder $file.Name
+    $status = ""
     
-    # Se arquivo ja existe, adicionar sufixo
-    $suffix = 1
-    while (Test-Path -LiteralPath $destFile) {
-        $newName = "${baseName}_${suffix}${extension}"
-        $destFile = Join-Path $catFolder $newName
-        $suffix++
+    # Verificar se arquivo ja esta na pasta certa
+    if ($file.DirectoryName -eq $catFolder) {
+        $skipped++
+        $logLines += "[JA ORGANIZADO] $($file.Name)"
+        $logLines += "  Categoria: $cat"
+        $logLines += ""
+        continue
     }
     
+    # Verificar se arquivo ja existe no destino
+    if (Test-Path -LiteralPath $destFile) {
+        $isDuplicate = $false
+        $sHash = ""
+        
+        # 1. Comparar TAMANHO (muito mais rapido que ler o arquivo todo)
+        try {
+            $srcSize = $file.Length
+            $destSize = (Get-Item -LiteralPath $destFile).Length
+            
+            if ($srcSize -eq $destSize) {
+                # 2. Tamanhos iguais -> Comparar HASH MD5
+                $sHash = (Get-FileHash -LiteralPath $file.FullName -Algorithm MD5).Hash
+                $dHash = (Get-FileHash -LiteralPath $destFile -Algorithm MD5).Hash
+                
+                if ($sHash -eq $dHash) {
+                    $isDuplicate = $true
+                }
+            }
+            # Se tamanhos diferentes, com certeza sao arquivos diferentes
+        }
+        catch {
+            # Em caso de erro de leitura (permissao, etc), tratar como diferente para nao perder nada
+            Write-Host "  [AVISO] Erro ao comparar arquivos, tratando como diferente: $_" -ForegroundColor DarkGray
+        }
+
+        if ($isDuplicate) {
+            # CONTEUDO IDENTICO = Duplicata real!
+            if (-not (Test-Path -LiteralPath $duplicadosFolder)) {
+                New-Item -ItemType Directory -Path $duplicadosFolder -Force | Out-Null
+            }
+            $destDup = Join-Path $duplicadosFolder $file.Name
+            $dupSuffix = 1
+            # Limite de segurança para evitar loop infinito
+            while ((Test-Path -LiteralPath $destDup) -and ($dupSuffix -lt 1000)) {
+                $destDup = Join-Path $duplicadosFolder "${baseName}_dup${dupSuffix}${extension}"
+                $dupSuffix++
+            }
+            
+            # Usar Move-ItemSafe para garantir que funcione com Long Paths
+            $moveDupResult = Move-ItemSafe -Source $file.FullName -Destination $destDup -Force
+            
+            if ($moveDupResult.Success) {
+                $movedToDuplicados++
+                $logLines += "[DUPLICADO REAL] $($file.Name)"
+                $logLines += "  Hash MD5: $sHash"
+                $logLines += "  Metodo: $($moveDupResult.Method)"
+                $logLines += "  Igual a: $destFile"
+                $logLines += "  Movido para: $destDup"
+                $logLines += ""
+                continue
+            } else {
+                $errors++
+                $logLines += "[ERRO DUPLICADA] $($file.Name)"
+                $logLines += "  Erro movendo duplicata: $($moveDupResult.Error)"
+                $logLines += ""
+                continue
+            }
+        }
+        else {
+            # CONTEUDO DIFERENTE = Renomear com sufixo
+            $suffix = 1
+            $newDestFile = $destFile
+            # Limite de segurança
+            while ((Test-Path -LiteralPath $newDestFile) -and ($suffix -lt 1000)) {
+                $newName = "${baseName}_${suffix}${extension}"
+                $newDestFile = Join-Path $catFolder $newName
+                $suffix++
+            }
+            $destFile = $newDestFile
+            # $status ja sera atualizado na movimentacao principal
+            $status = " (renomeado para $([System.IO.Path]::GetFileName($newDestFile)))"
+        }
+    }
+    
+    # -------------------------------------------------------------------------
+    # MOVER ARQUIVO (com suporte a Long Path)
+    # -------------------------------------------------------------------------
+    $isLongPath = (Test-LongPath $file.FullName) -or (Test-LongPath $destFile)
+    $pathLen = $file.FullName.Length
+    
     try {
-        # Verificar se arquivo ja esta na pasta certa
-        if ($file.DirectoryName -eq $catFolder) {
-            $skipped++
+        if ($isLongPath) {
+            # Usar funcao segura para Long Path
+            $moveResult = Move-ItemSafe -Source $file.FullName -Destination $destFile -Force
+            if (-not $moveResult.Success) {
+                throw "Falha ao mover - Metodo: $($moveResult.Method), Erro: $($moveResult.Error)"
+            }
+            $moved++
+            $logLines += "[MOVIDO - LONG PATH] $($file.Name)$status"
+            $logLines += "  Categoria: $cat"
+            $logLines += "  Metodo: $($moveResult.Method)"
+            $logLines += "  Origem ($pathLen chars): $($file.FullName)"
+            $logLines += "  Destino: $destFile"
+            $logLines += ""
         }
         else {
             Move-Item -LiteralPath $file.FullName -Destination $destFile -Force -ErrorAction Stop
             $moved++
-            
-            # Mostrar progresso a cada 50 arquivos
-            if ($moved % 50 -eq 0) {
-                Write-Host "  Progresso: $moved movidos..." -ForegroundColor Gray
-            }
+            $logLines += "[MOVIDO] $($file.Name)$status"
+            $logLines += "  Categoria: $cat"
+            $logLines += "  Destino: $destFile"
+            $logLines += ""
+        }
+        
+        # Mostrar progresso a cada 50 arquivos
+        if ($moved % 50 -eq 0) {
+            Write-Host "  Progresso: $moved movidos..." -ForegroundColor Gray
         }
     }
     catch {
+        # Se falhou e eh Long Path, tentar mover para pasta especial
+        if ($isLongPath) {
+            try {
+                $longPathFolder = Join-Path $TargetFolder "_CaminhosLongos"
+                if (-not (Test-Path -LiteralPath $longPathFolder)) {
+                    New-Item -ItemType Directory -Path $longPathFolder -Force | Out-Null
+                }
+                
+                # Gerar nome curto mantendo referencia
+                $shortName = $file.Name
+                $wasShortened = $false
+                if ($shortName.Length -gt 100) {
+                    # Gerar hash curto para identificacao unica
+                    $hashBytes = [System.Text.Encoding]::UTF8.GetBytes($file.FullName)
+                    $md5 = [System.Security.Cryptography.MD5]::Create()
+                    $hashResult = $md5.ComputeHash($hashBytes)
+                    $shortHash = [BitConverter]::ToString($hashResult).Replace("-", "").Substring(0, 8)
+                    $shortName = $shortName.Substring(0, 40) + "_" + $shortHash + $extension
+                    $wasShortened = $true
+                }
+                
+                $longDest = Join-Path $longPathFolder $shortName
+                $lpSuffix = 1
+                while ((Test-Path -LiteralPath $longDest) -and ($lpSuffix -lt 1000)) {
+                    $shortBase = [System.IO.Path]::GetFileNameWithoutExtension($shortName)
+                    $longDest = Join-Path $longPathFolder "${shortBase}_${lpSuffix}${extension}"
+                    $lpSuffix++
+                }
+                
+                $moveResult = Move-ItemSafe -Source $file.FullName -Destination $longDest -Force
+                if ($moveResult.Success) {
+                    $movedToLongPath++
+                    $logLines += "[LONG PATH] $($file.Name)"
+                    $logLines += "  Caminho original ($pathLen chars): $($file.FullName)"
+                    $logLines += "  Movido para: $longDest"
+                    if ($wasShortened) {
+                        $logLines += "  ATENCAO: Nome foi encurtado!"
+                    }
+                    $logLines += ""
+                    
+                    # Salvar mapeamento se nome foi encurtado
+                    if ($wasShortened) {
+                        $mappingFile = Join-Path $longPathFolder "_mapeamento_nomes.txt"
+                        $mappingLine = "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') | $shortName | $($file.FullName)"
+                        Add-Content -Path $mappingFile -Value $mappingLine -Encoding UTF8
+                    }
+                    continue
+                }
+                else {
+                    throw "Fallback para _CaminhosLongos falhou: $($moveResult.Error)"
+                }
+            }
+            catch {
+                # Log do erro do fallback
+                $logLines += "[ERRO FALLBACK] $($file.Name)"
+                $logLines += "  Erro: $_"
+                $logLines += ""
+            }
+        }
+        
         $errors++
+        $logLines += "[ERRO] $($file.Name)"
+        $logLines += "  Caminho ($pathLen chars): $($file.FullName)"
+        $logLines += "  Motivo: $_"
+        $logLines += ""
         Write-Host "  [ERRO] $($file.Name): $_" -ForegroundColor Red
     }
 }
+
+# Resumo no log
+$logLines += "================================================================"
+$logLines += " RESUMO"
+$logLines += "================================================================"
+$logLines += "Total de arquivos: $($allFiles.Count)"
+$logLines += "Movidos: $moved"
+$logLines += "Ja organizados: $skipped"
+$logLines += "Movidos para _Duplicados: $movedToDuplicados"
+$logLines += "Movidos para _CaminhosLongos: $movedToLongPath"
+$logLines += "Erros: $errors"
+$logLines += "================================================================"
+
+# Salvar log
+$logLines | Out-File -FilePath $logPath -Encoding UTF8 -Force
+Write-Host "  Log salvo: $logFileName" -ForegroundColor Gray
 
 Write-Host ""
 Write-Host "RESULTADO:" -ForegroundColor Cyan
 Write-Host "  Movidos: $moved" -ForegroundColor Green
 Write-Host "  Ja organizados: $skipped" -ForegroundColor Gray
+Write-Host "  Movidos para _Duplicados: $movedToDuplicados" -ForegroundColor Yellow
+if ($movedToLongPath -gt 0) {
+    Write-Host "  Movidos para _CaminhosLongos: $movedToLongPath" -ForegroundColor Magenta
+}
 Write-Host "  Erros: $errors" -ForegroundColor $(if ($errors -gt 0) { "Red" }else { "Gray" })
 
 # -------------------------------------------------------------------------
@@ -225,7 +562,7 @@ $emptyRemoved = 0
 do {
     $emptyFolders = @(Get-ChildItem -LiteralPath $TargetFolder -Recurse -Directory -Force -ErrorAction SilentlyContinue | 
         Where-Object { 
-            $_.FullName -notmatch "\\(Documentos|PDFs|Planilhas|Apresentacoes|Imagens|CAD|BIM|Navisworks|Videos|Compactados|Codigo|Dados|Outros)$" -and
+            $_.FullName -notmatch "\\(JPG|DOC|DWG|PDF|NWD|XLSX|PPT|RVT|MP4|ZIP|TXT|_Duplicados|_CaminhosLongos|Outros)$" -and
             @(Get-ChildItem -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue).Count -eq 0 
         })
     

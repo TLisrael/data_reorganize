@@ -302,7 +302,7 @@ class MainWindow(QMainWindow):
         tools_menu.addAction(sharepoint_action)
         
         analysis_action = QAction("&Analisar Pasta (Tamanhos)...", self)
-        analysis_action.setToolTip("Analisa tamanhos, duplicatas e caminhos longos")
+        analysis_action.setToolTip("Analisa tamanhos e caminhos longos")
         analysis_action.triggered.connect(self._launch_folder_analysis)
         tools_menu.addAction(analysis_action)
         
@@ -630,8 +630,7 @@ class MainWindow(QMainWindow):
                     "-ExecutionPolicy", "Bypass",
                     "-File", str(script_path),
                     "-Mode", "Local",
-                    "-CheckLongPaths",
-                    "-CheckDuplicates"
+                    "-CheckLongPaths"
                 ],
                 creationflags=subprocess.CREATE_NEW_CONSOLE
             )
@@ -664,7 +663,7 @@ class MainWindow(QMainWindow):
             self, "Workflow Completo",
             "Iniciar workflow automatizado?\n\n"
             "1. Download do SharePoint\n"
-            "2. Análise de Tamanhos/Duplicatas\n"
+            "2. Análise de Tamanhos\n"
             "3. Organização Automática\n\n"
             "O processo será executado em uma nova janela.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
@@ -679,7 +678,8 @@ class MainWindow(QMainWindow):
                     "powershell.exe",
                     "-NoExit",
                     "-ExecutionPolicy", "Bypass",
-                    "-File", str(script_path)
+                    "-File", str(script_path),
+                    "-ConfigPath", str(config_manager.config_path)
                 ],
                 creationflags=subprocess.CREATE_NEW_CONSOLE
             )
